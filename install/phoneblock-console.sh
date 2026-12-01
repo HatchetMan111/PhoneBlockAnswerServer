@@ -27,7 +27,7 @@ CTID="${CT_ID:-}"                 # empty -> next free id
 STORAGE="${CT_STORAGE:-}"         # empty -> auto thin-pool
 BRANCH="${BRANCH:-main}"
 WEB_PORT="${WEB_PORT:-8090}"
-REPO_GIT="https://github.com/HatchetMan111/phoneblock-console.git"
+REPO_GIT="https://github.com/HatchetMan111/PhoneBlockAnswerServer.git"
 LOG_FILE="/var/log/${APP_NAME}-install.log"
 
 # ----------------------------- colours -------------------------------------
@@ -88,6 +88,19 @@ pick_storage() {
   pvesm status -content rootdir 2>/dev/null | awk 'NR>1 && $2=="active"{print $1; exit}'
 }
 
+pick_template_storage() {
+  # Templates need a storage with the "vztmpl" content type (usually "local").
+  # local-lvm (thin pool) cannot hold templates, so pick a separate one.
+  local s
+  for s in local; do
+    if pvesm status -content vztmpl 2>/dev/null | awk '{print $1}' | grep -qx "$s"; then
+      echo "$s"; return
+    fi
+  done
+  # Any active storage that can hold templates.
+  pvesm status -content vztmpl 2>/dev/null | awk 'NR>1 && $2=="active"{print $1; exit}'
+}
+
 # ----------------------------- preflight -----------------------------------
 echo
 msg "PhoneBlock Console - Installation"
@@ -107,6 +120,8 @@ pveversion -v 2>/dev/null | grep -qi "pve" || { err "Kein Proxmox VE erkannt."; 
 CTID="${CTID:-$(next_free_id)}"
 STORAGE="$(pick_storage)"
 [[ -n "$STORAGE" ]] || { err "Kein geeigneter Storage (rootdir) gefunden."; exit 1; }
+TEMPLATE_STORAGE="$(pick_template_storage)"
+[[ -n "$TEMPLATE_STORAGE" ]] || { err "Kein Storage für Templates (vztmpl) gefunden."; exit 1; }
 
 msg "Container $CT_NAME (CT $CTID) auf $STORAGE, ${CT_CPU} vCPU / ${CT_RAM} MB / ${CT_DISK} GB"
 
@@ -120,9 +135,9 @@ if [[ -z "$TEMPLATE" ]]; then
     | awk -v o="$CT_OSTYPE" '$2 ~ ("^" o) {print $2; exit}')"
 fi
 [[ -n "$TEMPLATE" ]] || { err "Kein Template für $CT_OSTYPE verfügbar."; exit 1; }
-if ! pveam list "$STORAGE" 2>/dev/null | grep -q "$TEMPLATE"; then
-  msg "Importiere $TEMPLATE nach $STORAGE ..."
-  pveam download "$STORAGE" "$TEMPLATE"
+if ! pveam list "$TEMPLATE_STORAGE" 2>/dev/null | grep -q "$TEMPLATE"; then
+  msg "Importiere $TEMPLATE nach $TEMPLATE_STORAGE ..."
+  pveam download "$TEMPLATE_STORAGE" "$TEMPLATE"
 fi
 
 # ----------------------------- create + start ------------------------------

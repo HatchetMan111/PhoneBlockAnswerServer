@@ -32,7 +32,7 @@ sein muss.
 ## Installation (Einzeiler auf dem Proxmox-Host)
 
 ```bash
-bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/phoneblock-console/main/install/phoneblock-console.sh)"
+bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/PhoneBlockAnswerServer/main/install/phoneblock-console.sh)"
 ```
 
 Das Skript erstellt selbstständig einen **unprivilegierten Debian-12-LXC** mit der

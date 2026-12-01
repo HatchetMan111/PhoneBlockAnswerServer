@@ -1,0 +1,19 @@
+[Unit]
+Description=PhoneBlock Console (React control panel + engine proxy)
+Documentation=https://github.com/HatchetMan111/phoneblock-console
+After=network-online.target phoneblock-dongle.service
+Wants=network-online.target
+Requires=phoneblock-dongle.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/phoneblock-console/backend
+Environment=PB_UPSTREAM=http://127.0.0.1:8080
+Environment=PB_STATIC_DIR=/opt/phoneblock-console/frontend/dist
+ExecStart=/opt/phoneblock-console/.venv/bin/uvicorn app:app --host 0.0.0.0 --port 8090
+Restart=always
+RestartSec=5
+User=root
+
+[Install]
+WantedBy=multi-user.target

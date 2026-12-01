@@ -31,6 +31,8 @@ body {
   gap: 16px; margin-bottom: 22px;
 }
 .brand { display: flex; align-items: center; gap: 14px; }
+.top-actions { display: flex; align-items: center; gap: 14px; }
+.lang { display: flex; align-items: center; gap: 6px; }
 .logo {
   display: grid; place-items: center; width: 52px; height: 52px;
   background: linear-gradient(135deg, var(--lime), var(--lime-d));

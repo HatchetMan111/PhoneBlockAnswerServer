@@ -269,6 +269,19 @@ export default function App() {
     }
   };
 
+  const setLang = async (lang) => {
+    setBusy(true);
+    try {
+      await postConfig({ ui_lang: lang });
+      flash(`Sprache auf ${lang.toUpperCase()} – jetzt „Sync starten", damit Clips/Engine umgestellt werden`);
+      await refresh();
+    } catch (e) {
+      alert('Sprache ändern fehlgeschlagen:\n' + e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const rec = (status && status.recording) || {};
   const dialogOn = status && status.ab_mode === 'dialog';
 
@@ -282,9 +295,28 @@ export default function App() {
             <p className="muted">Spam-Anrufe verwickeln · Gespräche mitschneiden · lokal</p>
           </div>
         </div>
-        <a className="btn ghost" href="/pb/" target="_blank" rel="noreferrer">
-          Native UI ↗
-        </a>
+        <div className="top-actions">
+          <div className="lang">
+            <span className="muted small">Sprache</span>
+            <button
+              className={`btn tiny ${status && status.ui_lang === 'de' ? 'primary' : ''}`}
+              onClick={() => setLang('de')}
+              disabled={busy}
+            >
+              DE
+            </button>
+            <button
+              className={`btn tiny ${status && status.ui_lang === 'en' ? 'primary' : ''}`}
+              onClick={() => setLang('en')}
+              disabled={busy}
+            >
+              EN
+            </button>
+          </div>
+          <a className="btn ghost" href="/pb/" target="_blank" rel="noreferrer">
+            Native UI ↗
+          </a>
+        </div>
       </header>
 
       {error && (

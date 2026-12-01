@@ -142,7 +142,7 @@ if pct status "$CTID" >/dev/null 2>&1; then
   warn "Container $CTID existiert bereits - überspringe Erstellung (idempotent)."
 else
   msg "Erstelle Container ..."
-  pct create "$CTID" "$TEMPLATE" \
+  pct create "$CTID" "$TEMPLATE_STORAGE:vztmpl/$TEMPLATE" \
     --hostname "$CT_NAME" \
     --cores "$CT_CPU" \
     --memory "$CT_RAM" \

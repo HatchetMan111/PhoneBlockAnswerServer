@@ -54,16 +54,69 @@ Beispiel: `CT_ID=210 CT_RAM=4096 bash -c "$(wget -qLO - …/install/phoneblock-c
 ## Nach der Installation
 
 1. Web-UI öffnen: `http://<LXC-IP>:8090`
-2. **Fritz!Box:** Zugangsdaten eingeben – die Engine legt das IP-Telefon per TR-064 selbst an
-   (ggf. 2-Faktor auf der Box bestätigen). Alternativ SIP-Credentials einer bestehenden Nebenstelle.
+2. **Fritz!Box verbinden** – siehe ausführliche Anleitung unten.
 3. **PhoneBlock:** kostenlos einloggen (API-Token). Ohne Login ist die UI nur im LAN erreichbar.
 4. **Dialog-Clips:** einmal „Sync starten" – lädt den gesprochenen Dialog-Satz. Ohne ihn
    fällt der Bot auf die reine Ansage zurück.
-5. In der Fritz!Box eine Weiterleitung/ Rufnummer auf das PhoneBlock-Telefon legen
-   (z. B. für unbekannte Anrufer).
+5. In der Fritz!Box Anrufe auf das PhoneBlock-Telefon umleiten (siehe unten).
 
 Dialog-Modus und Aufzeichnung sind bereits aktiviert; in der Konsole jederzeit umschaltbar.
 Aufnahmen erscheinen in der Anrufliste mit Play-Button (A-law → WAV im Browser dekodiert).
+
+## Fritz!Box verbinden (ausführlich)
+
+Der Bot meldet sich als **IP-Telefon** an der Fritz!Box an. Die Box schickt ihm die Anrufe,
+die er abfangen soll. Es gibt zwei Wege – **automatisch (TR-064, empfohlen)** oder **manuell**.
+
+Voraussetzung: LXC und Fritz!Box im selben LAN. Die UDP-Ports **15060 (SIP)** und
+**16000 (RTP)** müssen von der Box zum LXC erreichbar sein (im selben Netz kein Problem).
+
+### Weg A – Automatisch per TR-064 (empfohlen)
+
+1. In der Konsole (Web-UI) den Bereich **Fritz!Box** öffnen.
+2. **Fritz!Box-IP** (z. B. `fritz.box` oder `10.120.1.100`) und die **Zugangsdaten**
+   (Benutzername/Passwort eines Fritz!Box-Benutzers mit Rechten für Telefonie) eingeben.
+3. Der Dienst legt per TR-064 **selbst ein IP-Telefon** in der Box an.
+   - Fragt die Box nach **2-Faktor-Bestätigung**, kurz auf der Box (bzw. in der
+     Fritz!App) bestätigen.
+4. Fertig – die SIP-Credentials werden automatisch übernommen.
+
+### Weg B – Manuell (wenn TR-064 nicht geht)
+
+1. In der Fritz!Box: **Telefonie → Telefoniegeräte → Neues Gerät einrichten**.
+2. **Telefon** wählen (mit oder ohne Anrufbeantworter) → **IP-Telefon** auswählen.
+3. Die Box zeigt **Benutzername** (SIP-User) und **Passwort** – beides notieren.
+4. In der Konsole die **SIP-Credentials** eintragen:
+   - Registrar/Host: `fritz.box` · Port `5060`
+   - Benutzername/Passwort: wie in Schritt 3
+5. Speichern – der Bot registriert sich nun an der Box.
+
+### Anrufe auf den Bot umleiten
+
+Damit Spam-Anrufer beim Bot landen, in der Fritz!Box eine **Weiterleitung** oder
+**Rufsammeln** einrichten, z. B.:
+
+- **Telefonie → Rufnummern** → die betroffene Rufnummer bearbeiten →
+  **Anrufe an dieser Rufnummer** → „Weiterleitung" oder „Rufsammeln" auf das
+  PhoneBlock-IP-Telefon.
+- Typisch: **unbekannte / unterdrückte Anrufer** oder eine bestimmte
+  Durchwahl direkt auf den Bot legen.
+
+Danach gilt: Ruft eine unbekannte Nummer an, klingelt der Bot, geht ran und
+verwickelt den Anrufer ins Gespräch – die Aufnahme erscheint in der Konsole.
+
+### Ports & Diagnose
+
+| Zweck | Port | Richtung |
+|---|---|---|
+| SIP (Registrierung/Anruf) | 15060 UDP | Box → LXC |
+| RTP (Sprachstrom) | 16000 UDP | Box ↔ LXC |
+| Web-UI (Konsole) | 8090 TCP | Browser → LXC |
+
+- Registrierung prüfen: in der Konsole/fritbox unter **Telefoniegeräte** den Status
+  „Angemeldet" sehen.
+- Log: `pct exec <CTID> -- journalctl -u phoneblock-dongle -n 50 --no-pager`
+- WEB-UI der Engine (native Oberfläche): `http://<LXC-IP>:8090/pb/`
 
 ## Update
 

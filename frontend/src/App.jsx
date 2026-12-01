@@ -5,8 +5,10 @@ import {
   postConfig,
   runSync,
   deleteRecording,
+  getDialog,
 } from './api.js';
 import { recordingToWavUrl } from './alaw.js';
+import { parsePbds, clipToWavUrl, PHASES } from './dialog.js';
 
 // --- small helpers ---------------------------------------------------------
 
@@ -105,6 +107,94 @@ function CallRow({ call, onDeleted }) {
         </div>
       )}
     </div>
+  );
+}
+
+// --- dialog phase preview --------------------------------------------------
+
+function DialogPanel({ present, lang, speaker, onSync, busy }) {
+  const [buf, setBuf] = useState(null);
+  const [err, setErr] = useState(null);
+  const [playing, setPlaying] = useState(-1);
+
+  useEffect(() => {
+    if (!present) { setBuf(null); return; }
+    let alive = true;
+    getDialog()
+      .then((b) => { if (alive) { setBuf(b); setErr(null); } })
+      .catch((e) => { if (alive) setErr(e.message); });
+    return () => { alive = false; };
+  }, [present, lang, speaker]);
+
+  let parsed = null;
+  if (buf) {
+    try { parsed = parsePbds(buf); } catch (e) { setErr(e.message); }
+  }
+
+  const play = async (pi, ci) => {
+    if (!parsed || playing >= 0) return;
+    const clip = parsed.clips[pi] && parsed.clips[pi][ci];
+    if (!clip) return;
+    try {
+      const url = clipToWavUrl(buf, clip);
+      const audio = new Audio(url);
+      audio.onended = () => setPlaying(-1);
+      await audio.play();
+      setPlaying(pi);
+    } catch (e) {
+      alert('Abspielen fehlgeschlagen:\n' + e.message);
+    }
+  };
+
+  return (
+    <section className="panel">
+      <div className="panel-head">
+        <h2>Dialog-Phasen</h2>
+        <span className="muted">
+          {present ? `${lang || '–'}${speaker ? ' · ' + speaker : ''}` : 'kein Satz geladen'}
+        </span>
+      </div>
+      {!present && (
+        <p className="muted">
+          Noch kein Dialog-Clip-Satz auf dem Gerät. Einmal „Sync starten", dann
+          lassen sich die Phasen hier anhören.
+        </p>
+      )}
+      {err && <div className="banner bad">{err}</div>}
+      {parsed && (
+        <div className="phases">
+          {PHASES.slice(0, parsed.P).map((ph, pi) => (
+            <div className="phase" key={ph.id}>
+              <div className="phase-id">
+                <strong>{ph.label}</strong>
+                <span className="muted">{parsed.counts[pi]} Clips</span>
+              </div>
+              <div className="phase-clips">
+                {parsed.clips[pi].map((_, ci) => (
+                  <button
+                    key={ci}
+                    className="btn tiny"
+                    onClick={() => play(pi, ci)}
+                    disabled={playing >= 0}
+                    title={`Clip ${ci + 1} anhören`}
+                  >
+                    {playing === pi ? '▶' : '▶'} {ci + 1}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      {present && !parsed && !err && <p className="muted">Lade Clip-Satz …</p>}
+      {present && (
+        <div className="row" style={{ marginTop: 12 }}>
+          <button className="btn tiny" onClick={onSync} disabled={busy}>
+            Sync erneut starten
+          </button>
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -253,6 +343,14 @@ export default function App() {
           </button>
         </div>
       </section>
+
+      <DialogPanel
+        present={!!(status && status.dialog && status.dialog.clips_present)}
+        lang={status && status.dialog ? status.dialog.clips_lang : ''}
+        speaker={status && status.dialog ? status.dialog.clips_speaker : ''}
+        onSync={sync}
+        busy={busy}
+      />
 
       <section className="panel">
         <div className="panel-head">

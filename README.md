@@ -63,6 +63,11 @@ Beispiel: `CT_ID=210 CT_RAM=4096 bash -c "$(wget -qLO - …/install/phoneblock-c
 Dialog-Modus und Aufzeichnung sind bereits aktiviert; in der Konsole jederzeit umschaltbar.
 Aufnahmen erscheinen in der Anrufliste mit Play-Button (A-law → WAV im Browser dekodiert).
 
+**Dialog-Phasen anhören:** Sobald ein Clip-Satz synchronisiert ist, zeigt die Konsole unter
+„Dialog-Phasen" alle Phasen (Begrüßung, Wer ist da?, Am Apparat, Sinnlose Rückfrage,
+Ich kann Sie nicht hören) mit ihren Clips — jeder Clip einzeln abspielbar, direkt aus dem
+Gerät (offline, kein Cloud-Zugriff nötig).
+
 ## Fritz!Box verbinden (ausführlich)
 
 Der Bot meldet sich als **IP-Telefon** an der Fritz!Box an. Die Box schickt ihm die Anrufe,

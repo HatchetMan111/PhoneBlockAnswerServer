@@ -31,6 +31,14 @@ export function postConfig(fields) {
 
 export const runSync = () => jsonOrThrow('/pb/api/sync/run', { method: 'POST' });
 
+// The installed dialog clip set as an ArrayBuffer (PBDS), or null if none.
+export async function getDialog() {
+  const r = await fetch('/pb/api/dialog');
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error(`/pb/api/dialog: HTTP ${r.status}`);
+  return r.arrayBuffer();
+}
+
 export async function deleteRecording(seq) {
   const r = await fetch(`/pb/api/recording/delete?seq=${encodeURIComponent(seq)}`, {
     method: 'POST',

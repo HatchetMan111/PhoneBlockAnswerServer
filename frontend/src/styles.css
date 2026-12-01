@@ -109,6 +109,16 @@ p { margin: 2px 0 0; }
 
 footer { margin-top: 26px; text-align: center; }
 
+.phases { display: flex; flex-direction: column; gap: 10px; }
+.phase {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 10px 12px; background: var(--panel2); border: 1px solid var(--line);
+  border-radius: 10px; flex-wrap: wrap;
+}
+.phase-id { display: flex; flex-direction: column; min-width: 180px; }
+.phase-id .muted { font-size: 12px; }
+.phase-clips { display: flex; gap: 6px; flex-wrap: wrap; }
+
 @media (max-width: 760px) {
   .cards { grid-template-columns: repeat(2, 1fr); }
   .call .age { margin-left: 0; }

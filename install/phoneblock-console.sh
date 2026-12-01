@@ -2,7 +2,7 @@
 # ---------------------------------------------------------------------------
 # PhoneBlock Console - Proxmox VE Community-Scripts-style one-line installer.
 #
-#   bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/phoneblock-console/main/install/phoneblock-console.sh)"
+#   bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/PhoneBlockAnswerServer/main/install/phoneblock-console.sh)"
 #
 # Creates an (unprivileged) Debian 12 LXC with the next free CT ID, installs
 # the phoneblock-dongle engine (native APT package, no Docker) plus this
@@ -91,12 +91,9 @@ pick_storage() {
 pick_template_storage() {
   # Templates need a storage with the "vztmpl" content type (usually "local").
   # local-lvm (thin pool) cannot hold templates, so pick a separate one.
-  local s
-  for s in local; do
-    if pvesm status -content vztmpl 2>/dev/null | awk '{print $1}' | grep -qx "$s"; then
-      echo "$s"; return
-    fi
-  done
+  if pvesm status -content vztmpl 2>/dev/null | awk '{print $1}' | grep -qx local; then
+    echo local; return
+  fi
   # Any active storage that can hold templates.
   pvesm status -content vztmpl 2>/dev/null | awk 'NR>1 && $2=="active"{print $1; exit}'
 }

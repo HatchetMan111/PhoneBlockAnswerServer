@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
   getStatus,
   getCalls,
@@ -7,7 +7,7 @@ import {
   deleteRecording,
   getDialog,
 } from './api.js';
-import { recordingToWavUrl } from './alaw.js';
+import { recordingToWavUrl, downloadRecordingWav } from './alaw.js';
 import { parsePbds, clipToWavUrl, PHASES } from './dialog.js';
 
 // --- small helpers ---------------------------------------------------------
@@ -32,10 +32,19 @@ function humanAge(s) {
   return `vor ${Math.floor(s / 86400)} d`;
 }
 
+// Wire names come from assessment_string() in the engine (web.c) - keep in sync.
 const ASSESS = {
+  legitimate: { label: 'OK', cls: 'good' },
+  suspect: { label: 'Verdacht', cls: 'warn' },
   spam: { label: 'Spam', cls: 'bad' },
-  warning: { label: 'Warnung', cls: 'warn' },
+  spam_list: { label: 'Spam-Liste', cls: 'bad' },
+  blacklist: { label: 'Blocklist', cls: 'bad' },
+  name_pattern: { label: 'Namensmuster', cls: 'warn' },
+  test: { label: 'Test', cls: 'mid' },
+  error: { label: 'Fehler', cls: 'bad' },
   unknown: { label: 'Unbekannt', cls: 'mid' },
+  // legacy aliases, kept harmless
+  warning: { label: 'Warnung', cls: 'warn' },
   ok: { label: 'OK', cls: 'good' },
 };
 
@@ -44,20 +53,55 @@ const ASSESS = {
 function CallRow({ call, onDeleted }) {
   const [playing, setPlaying] = useState(false);
   const [busy, setBusy] = useState(false);
+  const audioRef = useRef(null);
+  const urlRef = useRef(null);
   const rec_s = call.rec_s || 0;
   const a = ASSESS[call.assessment] || { label: call.assessment || '–', cls: 'mid' };
 
+  const stop = useCallback(() => {
+    if (audioRef.current) {
+      audioRef.current.onended = null;
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
+    if (urlRef.current) {
+      URL.revokeObjectURL(urlRef.current);
+      urlRef.current = null;
+    }
+    setPlaying(false);
+  }, []);
+
+  useEffect(() => stop, [stop]); // cleanup on unmount
+
   const play = async () => {
-    if (playing) return;
+    if (playing) {
+      stop();
+      return;
+    }
     setBusy(true);
     try {
       const url = await recordingToWavUrl(call.seq);
       const audio = new Audio(url);
-      audio.onended = () => setPlaying(false);
-      await audio.play();
+      urlRef.current = url;
+      audioRef.current = audio;
+      audio.onended = stop;
+      audio.onerror = stop;
       setPlaying(true);
+      await audio.play();
     } catch (e) {
+      stop();
       alert('Abspielen fehlgeschlagen:\n' + e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const download = async () => {
+    setBusy(true);
+    try {
+      await downloadRecordingWav(call.seq);
+    } catch (e) {
+      alert('Download fehlgeschlagen:\n' + e.message);
     } finally {
       setBusy(false);
     }
@@ -65,6 +109,7 @@ function CallRow({ call, onDeleted }) {
 
   const del = async () => {
     if (!confirm(`Aufnahme zu Anruf ${call.seq} löschen?`)) return;
+    stop();
     setBusy(true);
     try {
       await deleteRecording(call.seq);
@@ -81,27 +126,36 @@ function CallRow({ call, onDeleted }) {
       <div className="call-main">
         <span className={`badge ${a.cls}`}>{a.label}</span>
         <div className="call-id">
-          <strong>{call.display || call.number || 'Unbekannt'}</strong>
-          {call.label && call.label !== call.number && (
-            <span className="muted">{call.label}</span>
-          )}
-          {call.location && <span className="muted">{call.location}</span>}
+          <strong>{call.display || call.number || 'Unbekannte Nummer'}</strong>
+          <span className="muted">
+            {[call.label && call.label !== call.number ? call.label : null,
+              call.location,
+              call.duration_s > 0 ? `${call.duration_s} s Gespräch` : null,
+              call.direct_votes > 0 ? `${call.direct_votes} Stimmen` : null,
+            ].filter(Boolean).join(' · ')}
+          </span>
         </div>
         <span className="muted age">{humanAge(call.age_s)}</span>
       </div>
       {rec_s > 0 && (
         <div className="call-rec">
-          <button className="btn tiny" onClick={play} disabled={busy || playing}>
-            {playing ? '▶ läuft …' : `▶ ${rec_s} s anhören`}
-          </button>
-          <a
-            className="btn tiny ghost"
-            href={`/pb/api/recording?seq=${call.seq}`}
-            download={`call-${call.seq}.al`}
+          <button
+            className={`btn tiny${playing ? ' playing' : ''}`}
+            onClick={play}
+            disabled={busy}
           >
-            ↓ .al
-          </a>
-          <button className="btn tiny danger" onClick={del} disabled={busy}>
+            {playing ? '■ Stop' : `▶ ${rec_s} s anhören`}
+          </button>
+          <button className="btn tiny ghost" onClick={download} disabled={busy}>
+            ↓ WAV
+          </button>
+          <button
+            className="btn tiny danger"
+            onClick={del}
+            disabled={busy}
+            aria-label={`Aufnahme ${call.seq} löschen`}
+            title="Aufnahme löschen"
+          >
             ✕
           </button>
         </div>
@@ -115,33 +169,67 @@ function CallRow({ call, onDeleted }) {
 function DialogPanel({ present, lang, speaker, onSync, busy }) {
   const [buf, setBuf] = useState(null);
   const [err, setErr] = useState(null);
-  const [playing, setPlaying] = useState(-1);
+  const [playingKey, setPlayingKey] = useState(null);
+  const [loadId, setLoadId] = useState(0);
+  const audioRef = useRef(null);
+  const urlRef = useRef(null);
+
+  const stop = useCallback(() => {
+    if (audioRef.current) {
+      audioRef.current.onended = null;
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
+    if (urlRef.current) {
+      URL.revokeObjectURL(urlRef.current);
+      urlRef.current = null;
+    }
+    setPlayingKey(null);
+  }, []);
+
+  useEffect(() => stop, [stop]); // cleanup on unmount
 
   useEffect(() => {
-    if (!present) { setBuf(null); return; }
+    stop();
+    if (!present) { setBuf(null); setErr(null); return; }
     let alive = true;
     getDialog()
       .then((b) => { if (alive) { setBuf(b); setErr(null); } })
       .catch((e) => { if (alive) setErr(e.message); });
-    return () => { alive = false; };
-  }, [present, lang, speaker]);
+    return () => { alive = false; stop(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [present, lang, speaker, loadId]);
 
-  let parsed = null;
-  if (buf) {
-    try { parsed = parsePbds(buf); } catch (e) { setErr(e.message); }
-  }
+  // Parse in useMemo so a bad set surfaces as state, not a setState-in-render.
+  const { parsed, parseErr } = useMemo(() => {
+    if (!buf) return { parsed: null, parseErr: null };
+    try {
+      return { parsed: parsePbds(buf), parseErr: null };
+    } catch (e) {
+      return { parsed: null, parseErr: e.message };
+    }
+  }, [buf]);
 
   const play = async (pi, ci) => {
-    if (!parsed || playing >= 0) return;
-    const clip = parsed.clips[pi] && parsed.clips[pi][ci];
+    const key = `${pi}:${ci}`;
+    if (playingKey === key) {
+      stop();
+      return;
+    }
+    const clip = parsed && parsed.clips[pi] && parsed.clips[pi][ci];
     if (!clip) return;
+    stop();
     try {
       const url = clipToWavUrl(buf, clip);
       const audio = new Audio(url);
-      audio.onended = () => setPlaying(-1);
+      urlRef.current = url;
+      audioRef.current = audio;
+      audio.onended = stop;
+      audio.onerror = stop;
+      setPlayingKey(key);
       await audio.play();
-      setPlaying(pi);
     } catch (e) {
+      stop();
       alert('Abspielen fehlgeschlagen:\n' + e.message);
     }
   };
@@ -161,34 +249,47 @@ function DialogPanel({ present, lang, speaker, onSync, busy }) {
         </p>
       )}
       {err && <div className="banner bad">{err}</div>}
+      {parseErr && (
+        <div className="banner bad">Clip-Satz konnte nicht gelesen werden: {parseErr}</div>
+      )}
       {parsed && (
         <div className="phases">
-          {PHASES.slice(0, parsed.P).map((ph, pi) => (
-            <div className="phase" key={ph.id}>
-              <div className="phase-id">
-                <strong>{ph.label}</strong>
-                <span className="muted">{parsed.counts[pi]} Clips</span>
+          {parsed.clips.map((clips, pi) => {
+            const ph = PHASES[pi] || { id: `phase-${pi}`, label: `Phase ${pi + 1}` };
+            return (
+              <div className="phase" key={ph.id}>
+                <div className="phase-id">
+                  <strong>{ph.label}</strong>
+                  <span className="muted">{clips.length} Clips</span>
+                </div>
+                <div className="phase-clips">
+                  {clips.map((_, ci) => {
+                    const key = `${pi}:${ci}`;
+                    const isPlaying = playingKey === key;
+                    return (
+                      <button
+                        key={ci}
+                        className={`btn tiny${isPlaying ? ' playing' : ''}`}
+                        onClick={() => play(pi, ci)}
+                        aria-label={`${ph.label}, Clip ${ci + 1} ${isPlaying ? 'stoppen' : 'anhören'}`}
+                        title={`Clip ${ci + 1} ${isPlaying ? 'stoppen' : 'anhören'}`}
+                      >
+                        {isPlaying ? '■' : '▶'} {ci + 1}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-              <div className="phase-clips">
-                {parsed.clips[pi].map((_, ci) => (
-                  <button
-                    key={ci}
-                    className="btn tiny"
-                    onClick={() => play(pi, ci)}
-                    disabled={playing >= 0}
-                    title={`Clip ${ci + 1} anhören`}
-                  >
-                    {playing === pi ? '▶' : '▶'} {ci + 1}
-                  </button>
-                ))}
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
-      {present && !parsed && !err && <p className="muted">Lade Clip-Satz …</p>}
+      {present && !parsed && !err && !parseErr && <p className="muted">Lade Clip-Satz …</p>}
       {present && (
         <div className="row" style={{ marginTop: 12 }}>
+          <button className="btn tiny" onClick={() => setLoadId((n) => n + 1)} disabled={busy}>
+            ↻ Erneut laden
+          </button>
           <button className="btn tiny" onClick={onSync} disabled={busy}>
             Sync erneut starten
           </button>
@@ -206,8 +307,11 @@ export default function App() {
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
   const [busy, setBusy] = useState(false);
+  const inflight = useRef(false);
 
   const refresh = useCallback(async () => {
+    if (inflight.current) return;
+    inflight.current = true;
     try {
       const [s, c] = await Promise.all([getStatus(), getCalls()]);
       setStatus(s);
@@ -215,6 +319,8 @@ export default function App() {
       setError(null);
     } catch (e) {
       setError(e.message);
+    } finally {
+      inflight.current = false;
     }
   }, []);
 
@@ -224,8 +330,8 @@ export default function App() {
     return () => clearInterval(t);
   }, [refresh]);
 
-  const flash = (msg) => {
-    setNotice(msg);
+  const flash = (msgText) => {
+    setNotice(msgText);
     setTimeout(() => setNotice(null), 4000);
   };
 
@@ -283,7 +389,10 @@ export default function App() {
   };
 
   const rec = (status && status.recording) || {};
-  const dialogOn = status && status.ab_mode === 'dialog';
+  // Engine status: ab_mode is nested as dialog.mode (see handle_status).
+  const dialogOn = !!(status && status.dialog && status.dialog.mode === 'dialog');
+  const clipsPresent = !!(status && status.dialog && status.dialog.clips_present);
+  const loaded = status !== null;
 
   return (
     <div className="wrap">
@@ -301,14 +410,14 @@ export default function App() {
             <button
               className={`btn tiny ${status && status.ui_lang === 'de' ? 'primary' : ''}`}
               onClick={() => setLang('de')}
-              disabled={busy}
+              disabled={busy || !loaded || (status && status.ui_lang === 'de')}
             >
               DE
             </button>
             <button
               className={`btn tiny ${status && status.ui_lang === 'en' ? 'primary' : ''}`}
               onClick={() => setLang('en')}
-              disabled={busy}
+              disabled={busy || !loaded || (status && status.ui_lang === 'en')}
             >
               EN
             </button>
@@ -321,7 +430,14 @@ export default function App() {
 
       {error && (
         <div className="banner bad">
-          <strong>Engine nicht erreichbar.</strong> {error}
+          <strong>Engine nicht erreichbar.</strong> {error}{' '}
+          <button
+            className="btn tiny"
+            onClick={refresh}
+            style={{ marginLeft: 8 }}
+          >
+            ↻ Erneut versuchen
+          </button>
         </div>
       )}
       {notice && <div className="banner good">{notice}</div>}
@@ -329,19 +445,19 @@ export default function App() {
       <section className="cards">
         <div className="card">
           <span className="k">Modus</span>
-          <span className="v">{dialogOn ? 'Dialog' : 'Ansage'}</span>
+          <span className="v">{loaded ? (dialogOn ? 'Dialog' : 'Ansage') : '…'}</span>
           <div className="row">
             <button
-              className={`btn tiny ${dialogOn ? '' : 'primary'}`}
+              className={`btn tiny ${dialogOn ? 'primary' : ''}`}
               onClick={() => setMode('dialog')}
-              disabled={busy}
+              disabled={busy || !loaded || dialogOn}
             >
               Dialog
             </button>
             <button
-              className={`btn tiny ${dialogOn ? 'primary' : ''}`}
+              className={`btn tiny ${!dialogOn ? 'primary' : ''}`}
               onClick={() => setMode('announcement')}
-              disabled={busy}
+              disabled={busy || !loaded || !dialogOn}
             >
               Ansage
             </button>
@@ -351,9 +467,9 @@ export default function App() {
         <div className="card">
           <span className="k">Aufzeichnung</span>
           <span className={`v ${rec.enabled ? 'ok' : 'muted'}`}>
-            {rec.available ? (rec.enabled ? 'aktiv' : 'aus') : 'nicht verfügbar'}
+            {!loaded ? '…' : rec.available ? (rec.enabled ? 'aktiv' : 'aus') : 'nicht verfügbar'}
           </span>
-          <button className="btn tiny" onClick={toggleRec} disabled={busy || !rec.available}>
+          <button className="btn tiny" onClick={toggleRec} disabled={busy || !loaded || !rec.available}>
             {rec.enabled ? 'Ausschalten' : 'Einschalten'}
           </button>
         </div>
@@ -361,23 +477,25 @@ export default function App() {
         <div className="card">
           <span className="k">Aufnahmen</span>
           <span className="v">
-            {rec.count || 0}
-            <span className="muted"> / {humanBytes(rec.used_bytes)} von {humanBytes(rec.cap_bytes)}</span>
+            {loaded ? rec.count || 0 : '…'}
+            {loaded && (
+              <span className="muted"> / {humanBytes(rec.used_bytes)} von {humanBytes(rec.cap_bytes)}</span>
+            )}
           </span>
-          <span className="muted small">max. {rec.max_s || '–'} s pro Anruf</span>
+          <span className="muted small">max. {loaded ? rec.max_s || '–' : '…'} s pro Anruf</span>
         </div>
 
         <div className="card">
           <span className="k">Dialog-Clips</span>
-          <span className="v">{dialogOn ? 'genutzt' : 'bereit'}</span>
-          <button className="btn tiny" onClick={sync} disabled={busy}>
+          <span className="v">{!loaded ? '…' : clipsPresent ? 'geladen' : 'fehlt'}</span>
+          <button className="btn tiny" onClick={sync} disabled={busy || !loaded}>
             Sync starten
           </button>
         </div>
       </section>
 
       <DialogPanel
-        present={!!(status && status.dialog && status.dialog.clips_present)}
+        present={clipsPresent}
         lang={status && status.dialog ? status.dialog.clips_lang : ''}
         speaker={status && status.dialog ? status.dialog.clips_speaker : ''}
         onSync={sync}
@@ -387,12 +505,19 @@ export default function App() {
       <section className="panel">
         <div className="panel-head">
           <h2>Anrufe</h2>
-          <span className="muted">{calls.length} in der Liste</span>
+          <span className="row-head">
+            <span className="muted">{calls.length} in der Liste</span>
+            <button className="btn tiny ghost" onClick={refresh} disabled={busy} title="Aktualisieren">
+              ↻
+            </button>
+          </span>
         </div>
-        {calls.length === 0 && !error && <p className="muted">Noch keine Anrufe.</p>}
-        {calls.map((c) => (
+        {calls.length === 0 && !error && (
+          <p className="muted">{loaded ? 'Noch keine Anrufe.' : 'Lade …'}</p>
+        )}
+        {calls.map((c, i) => (
           <CallRow
-            key={c.seq}
+            key={c.seq ?? `call-${i}`}
             call={c}
             onDeleted={(seq) => {
               setCalls((xs) => xs.filter((x) => x.seq !== seq));

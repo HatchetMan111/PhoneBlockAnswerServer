@@ -16,11 +16,13 @@ Run with uvicorn, e.g.:
 from __future__ import annotations
 
 import os
+from contextlib import asynccontextmanager
 
 import httpx
-from fastapi import FastAPI, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
 
 # --- Configuration ---------------------------------------------------------
 
@@ -43,15 +45,32 @@ _SKIP_RESP_HEADERS = {
     "content-encoding",  # httpx already decodes; let it re-encode fresh
 }
 
-app = FastAPI(title="PhoneBlock Console", version="1.0.0")
 
-# One long-lived async client for all proxied requests.
-_client = httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=5.0))
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # One long-lived async client for all proxied requests.  The read timeout
+    # is generous because some engine endpoints (sync run, firmware install,
+    # long recordings) legitimately take much longer than a normal request;
+    # it bounds the gap between streamed chunks, not the total duration.
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(connect=5.0, read=600.0, write=120.0, pool=5.0)
+    ) as client:
+        _app.state.http_client = client
+        yield
 
 
-@app.on_event("shutdown")
-async def _close_client() -> None:
-    await _client.aclose()
+app = FastAPI(title="PhoneBlock Console", version="1.1.0", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def _no_cache_index(request: Request, call_next):
+    # The hashed JS/CSS assets may cache forever, but index.html must not, or
+    # an updated build would keep serving the stale bundle after an update.
+    response = await call_next(request)
+    path = request.url.path
+    if path == "/" or path.endswith(".html"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
 
 
 @app.get("/healthz")
@@ -61,8 +80,8 @@ async def healthz() -> JSONResponse:
 
 
 @app.api_route("/pb/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"])
-async def proxy(path: str, request: Request) -> Response:
-    """Forward ``/pb/<path>`` to the phoneblock engine unchanged."""
+async def proxy(path: str, request: Request) -> StreamingResponse:
+    """Forward ``/pb/<path>`` to the phoneblock engine, streaming both ways."""
     url = f"{PB_UPSTREAM}/{path}"
     if request.url.query:
         url = f"{url}?{request.url.query}"
@@ -70,15 +89,20 @@ async def proxy(path: str, request: Request) -> Response:
     headers = {
         k: v for k, v in request.headers.items() if k.lower() not in _SKIP_REQ_HEADERS
     }
+    client: httpx.AsyncClient = request.app.state.http_client
+    # Read the (small) request body fully so httpx sends a Content-Length -
+    # the engine's HTTP layer expects one; chunked uploads would be dropped.
+    # Responses below are streamed, which is where the large data flows.
     body = await request.body()
+    upstream_req = client.build_request(
+        request.method,
+        url,
+        content=body,
+        headers=headers,
+    )
 
     try:
-        upstream = await _client.request(
-            request.method,
-            url,
-            content=body,
-            headers=headers,
-        )
+        upstream = await client.send(upstream_req, stream=True)
     except httpx.RequestError as exc:  # engine down / unreachable
         return JSONResponse(
             {
@@ -92,11 +116,11 @@ async def proxy(path: str, request: Request) -> Response:
     resp_headers = {
         k: v for k, v in upstream.headers.items() if k.lower() not in _SKIP_RESP_HEADERS
     }
-    return Response(
-        content=upstream.content,
+    return StreamingResponse(
+        upstream.aiter_bytes(),
         status_code=upstream.status_code,
         headers=resp_headers,
-        media_type=upstream.headers.get("content-type"),
+        background=BackgroundTask(upstream.aclose),
     )
 
 

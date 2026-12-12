@@ -132,7 +132,7 @@ if [[ -z "$TEMPLATE" ]]; then
     | awk -v o="$CT_OSTYPE" '$2 ~ ("^" o) {print $2; exit}')"
 fi
 [[ -n "$TEMPLATE" ]] || { err "Kein Template für $CT_OSTYPE verfügbar."; exit 1; }
-if ! pveam list "$TEMPLATE_STORAGE" 2>/dev/null | grep -q "$TEMPLATE"; then
+if ! pveam list "$TEMPLATE_STORAGE" 2>/dev/null | grep -qF "$TEMPLATE"; then
   msg "Importiere $TEMPLATE nach $TEMPLATE_STORAGE ..."
   pveam download "$TEMPLATE_STORAGE" "$TEMPLATE"
 fi
@@ -173,7 +173,7 @@ msg "Installiere Abhängigkeiten, Engine und Konsole im Container ..."
 INNER="$(mktemp)"
 cat > "$INNER" <<'INNER'
 set -euo pipefail
-APP_DIR="$1"; WEB_PORT="$2"; REPO_GIT="$3"
+APP_DIR="$1"; WEB_PORT="$2"; REPO_GIT="$3"; BRANCH="${4:-main}"
 export DEBIAN_FRONTEND=noninteractive
 
 echo ">> apt: Basis-Pakete"
@@ -190,25 +190,35 @@ echo "deb [signed-by=/usr/share/keyrings/phoneblock-dongle.gpg] https://haumache
 apt-get update
 apt-get install -y phoneblock-dongle
 
-echo ">> git: Konsole klonen"
-rm -rf "$APP_DIR"
-git clone --depth 1 "$REPO_GIT" "$APP_DIR"
+echo ">> git: Konsole klonen (Branch $BRANCH, atomar tauschen)"
+NEW_DIR="${APP_DIR}.new.$$"
+trap 'rm -rf "$NEW_DIR"' EXIT
+git clone --depth 1 -b "$BRANCH" "$REPO_GIT" "$NEW_DIR"
 
 echo ">> frontend: npm install + build"
-cd "$APP_DIR/frontend"
+cd "$NEW_DIR/frontend"
 npm install --no-audit --no-fund
 npm run build
 
 echo ">> backend: venv + pip"
-python3 -m venv "$APP_DIR/.venv"
-"$APP_DIR/.venv/bin/pip" install --upgrade pip
-"$APP_DIR/.venv/bin/pip" install -r "$APP_DIR/backend/requirements.txt"
+python3 -m venv "$NEW_DIR/.venv"
+"$NEW_DIR/.venv/bin/pip" install --upgrade pip
+"$NEW_DIR/.venv/bin/pip" install -r "$NEW_DIR/backend/requirements.txt"
+
+# Swap the new build into place (a failed clone/build above leaves any
+# previous installation untouched).
+rm -rf "$APP_DIR"
+mv "$NEW_DIR" "$APP_DIR"
+trap - EXIT
 
 echo ">> engine vorkonfigurieren: Dialog + Aufzeichnung"
 systemctl stop phoneblock-dongle || true
 CONF=/var/lib/phoneblock/dongle.conf
-grep -q '^ab_mode=' "$CONF"      || echo 'ab_mode=dialog'  >> "$CONF"
-grep -q '^rec_enabled=' "$CONF"  || echo 'rec_enabled=1'    >> "$CONF"
+set_kv() { # file key value - replaces an existing (possibly empty) value
+  if grep -q "^$2=" "$1"; then sed -i "s/^$2=.*/$2=$3/" "$1"; else echo "$2=$3" >> "$1"; fi
+}
+set_kv "$CONF" ab_mode dialog
+set_kv "$CONF" rec_enabled 1
 systemctl start phoneblock-dongle
 
 echo ">> Konsole-Service installieren"
@@ -221,21 +231,28 @@ echo ">> im Container fertig"
 INNER
 pct push "$CTID" "$INNER" /root/pbc-inner.sh | tee -a "$LOG_FILE"
 rm -f "$INNER"
-pct exec "$CTID" -- bash /root/pbc-inner.sh "$APP_DIR" "$WEB_PORT" "$REPO_GIT" 2>&1 | tee -a "$LOG_FILE"
+pct exec "$CTID" -- bash /root/pbc-inner.sh "$APP_DIR" "$WEB_PORT" "$REPO_GIT" "$BRANCH" 2>&1 | tee -a "$LOG_FILE"
 ok "Container-Installation abgeschlossen."
 
 # ----------------------------- verification --------------------------------
 msg "Verifikation ..."
 fail=0
+
+# Web UI first (with retries - the service may still be coming up).
+code="000"
+for _ in $(seq 1 10); do
+  code="$(pct exec "$CTID" -- curl -s -o /dev/null -w '%{http_code}' "http://localhost:${WEB_PORT}/healthz" 2>/dev/null || echo 000)"
+  [[ "$code" == "200" ]] && break
+  sleep 2
+done
+if [[ "$code" == "200" ]]; then ok "Konsole Web-UI antwortet (HTTP $code, Port $WEB_PORT)"
+else err "Konsole Web-UI: HTTP $code"; fail=1; fi
+
 for svc in phoneblock-dongle phoneblock-console; do
   state="$(pct exec "$CTID" -- systemctl is-active "$svc" 2>/dev/null || true)"
   if [[ "$state" == "active" ]]; then ok "Service $svc: active"
   else err "Service $svc: $state"; fail=1; fi
 done
-
-code="$(pct exec "$CTID" -- curl -s -o /dev/null -w '%{http_code}' "http://localhost:${WEB_PORT}/healthz" 2>/dev/null || echo 000)"
-if [[ "$code" == "200" ]]; then ok "Konsole Web-UI antwortet (HTTP $code, Port $WEB_PORT)"
-else err "Konsole Web-UI: HTTP $code"; fail=1; fi
 
 pbcode="$(pct exec "$CTID" -- curl -s -o /dev/null -w '%{http_code}' "http://localhost:8080/api/status" 2>/dev/null || echo 000)"
 if [[ "$pbcode" == "200" ]]; then ok "PhoneBlock-Engine antwortet (HTTP $pbcode, Port 8080)"

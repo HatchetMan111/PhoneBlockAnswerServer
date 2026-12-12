@@ -128,8 +128,9 @@ verwickelt den Anrufer ins Gespräch – die Aufnahme erscheint in der Konsole.
 ```bash
 pct exec <CTID> -- bash -c '
   cd /opt/phoneblock-console && git pull &&
+  cp phoneblock-console.service /etc/systemd/system/ && systemctl daemon-reload &&
   cd frontend && npm install && npm run build &&
-  .venv/bin/pip install -r ../backend/requirements.txt &&
+  ../.venv/bin/pip install -r ../backend/requirements.txt &&
   systemctl restart phoneblock-console'
 ```
 

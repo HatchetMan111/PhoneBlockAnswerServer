@@ -43,10 +43,25 @@ export function pcmToWav(pcm) {
 }
 
 // Fetch a raw A-law recording and return a WAV Blob URL.
+// The caller owns the URL and must revoke it (URL.revokeObjectURL) when done.
 export async function recordingToWavUrl(seq) {
   const r = await fetch(`/pb/api/recording?seq=${encodeURIComponent(seq)}`);
   if (!r.ok) throw new Error(`recording ${seq}: HTTP ${r.status}`);
   const alaw = new Uint8Array(await r.arrayBuffer());
   const wav = pcmToWav(decodeAlaw(alaw));
   return URL.createObjectURL(new Blob([wav], { type: 'audio/wav' }));
+}
+
+// Fetch a recording, decode it and download it as a playable .wav file
+// (browsers/players cannot open the raw .al A-law stream directly).
+export async function downloadRecordingWav(seq) {
+  const url = await recordingToWavUrl(seq);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `call-${seq}.wav`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  // Revoke delayed so the browser has taken the blob for the download.
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
 }

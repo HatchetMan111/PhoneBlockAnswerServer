@@ -200,16 +200,21 @@ cd "$NEW_DIR/frontend"
 npm install --no-audit --no-fund
 npm run build
 
-echo ">> backend: venv + pip"
-python3 -m venv "$NEW_DIR/.venv"
-"$NEW_DIR/.venv/bin/pip" install --upgrade pip
-"$NEW_DIR/.venv/bin/pip" install -r "$NEW_DIR/backend/requirements.txt"
-
 # Swap the new build into place (a failed clone/build above leaves any
 # previous installation untouched).
 rm -rf "$APP_DIR"
 mv "$NEW_DIR" "$APP_DIR"
 trap - EXIT
+
+# venv ERST am endgültigen Pfad anlegen: console-scripts (bin/uvicorn)
+# enthalten die absolute Interpreter-Adresse. Wird ein venv verschoben,
+# zeigt der Shebang auf den gelöschten .new-Pfad -> "Defekter Interpreter"
+# -> systemd Crash-Loop ("activating") und die Web-UI bleibt tot.
+echo ">> backend: venv + pip (endgültiger Pfad)"
+rm -rf "$APP_DIR/.venv"
+python3 -m venv "$APP_DIR/.venv"
+"$APP_DIR/.venv/bin/pip" install --upgrade pip
+"$APP_DIR/.venv/bin/pip" install -r "$APP_DIR/backend/requirements.txt"
 
 echo ">> engine vorkonfigurieren: Dialog + Aufzeichnung"
 systemctl stop phoneblock-dongle || true
@@ -239,14 +244,26 @@ msg "Verifikation ..."
 fail=0
 
 # Web UI first (with retries - the service may still be coming up).
+# Achtung: curl -w gibt bei Verbindungsfehler bereits "000" aus - daher
+# KEIN "|| echo 000" dranhaengen (ergibt "000000").
+http_code() { # url
+  local c
+  c="$(pct exec "$CTID" -- curl -s -o /dev/null -w '%{http_code}' "$1" 2>/dev/null || true)"
+  printf '%s' "${c:-000}"
+}
 code="000"
-for _ in $(seq 1 10); do
-  code="$(pct exec "$CTID" -- curl -s -o /dev/null -w '%{http_code}' "http://localhost:${WEB_PORT}/healthz" 2>/dev/null || echo 000)"
+for _ in $(seq 1 15); do
+  code="$(http_code "http://localhost:${WEB_PORT}/healthz")"
   [[ "$code" == "200" ]] && break
   sleep 2
 done
 if [[ "$code" == "200" ]]; then ok "Konsole Web-UI antwortet (HTTP $code, Port $WEB_PORT)"
-else err "Konsole Web-UI: HTTP $code"; fail=1; fi
+else
+  err "Konsole Web-UI: HTTP $code"
+  err "Letzte Konsolen-Journalzeilen:"
+  pct exec "$CTID" -- journalctl -u phoneblock-console -n 20 --no-pager 2>/dev/null | sed 's/^/    | /' || true
+  fail=1
+fi
 
 for svc in phoneblock-dongle phoneblock-console; do
   state="$(pct exec "$CTID" -- systemctl is-active "$svc" 2>/dev/null || true)"
@@ -254,7 +271,12 @@ for svc in phoneblock-dongle phoneblock-console; do
   else err "Service $svc: $state"; fail=1; fi
 done
 
-pbcode="$(pct exec "$CTID" -- curl -s -o /dev/null -w '%{http_code}' "http://localhost:8080/api/status" 2>/dev/null || echo 000)"
+pbcode="000"
+for _ in $(seq 1 10); do
+  pbcode="$(http_code "http://localhost:8080/api/status")"
+  [[ "$pbcode" == "200" ]] && break
+  sleep 2
+done
 if [[ "$pbcode" == "200" ]]; then ok "PhoneBlock-Engine antwortet (HTTP $pbcode, Port 8080)"
 else warn "Engine /api/status: HTTP $pbcode (evtl. noch nicht eingerichtet)"; fi
 
